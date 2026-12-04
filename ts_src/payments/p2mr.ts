@@ -1,0 +1,318 @@
+// BIP 360 Pay-to-Merkle-Root. bitcoin/bips@1c7f8c0385d6984efd52e6e05f9cc087f9608b54
+import { bitcoin as BITCOIN_NETWORK } from '../networks.js';
+import * as bscript from '../script.js';
+import {
+  isTapleaf,
+  isTaptree,
+  TAPLEAF_VERSION_MASK,
+  stacksEqual,
+  NBufferSchemaFactory,
+  BufferSchema,
+} from '../types.js';
+import {
+  toHashTree,
+  rootHashFromP2MRPath,
+  tapleafHash,
+  tapleafPaths,
+  LEAF_VERSION_TAPSCRIPT,
+} from './bip341.js';
+import { Payment, PaymentOpts } from './index.js';
+import * as lazy from './lazy.js';
+import { bech32m } from 'bech32';
+import { fromBech32 } from '../address.js';
+import * as tools from 'uint8array-tools';
+import * as v from 'valibot';
+
+const OPS = bscript.OPS;
+const P2MR_WITNESS_VERSION = 0x02;
+const ANNEX_PREFIX = 0x50;
+const DEPTH_ZERO_WARNING =
+  'WARNING: A depth-zero P2MR script tree is anyone-can-spend. ' +
+  'BIP 360 skips script execution when the Merkle path is empty. ' +
+  'End users MUST be warned carefully before sending to such an output. ' +
+  'Use a tree with at least two leaves.';
+
+/**
+ * Creates a Pay-to-Merkle-Root (P2MR) payment object (BIP 360).
+ *
+ * P2MR is a SegWit version 2 output type that commits directly to the
+ * Merkle root of a script tree without an internal public key.
+ * It supports only script-path spending (no key-path spend).
+ *
+ * @param a - The payment object containing the necessary data for P2MR.
+ * @param opts - Optional payment options.
+ * @returns The P2MR payment object.
+ * @throws {TypeError} If the provided data is invalid or insufficient.
+ */
+export function p2mr(a: Payment, opts?: PaymentOpts): Payment {
+  if (
+    !a.address &&
+    !a.output &&
+    !a.hash &&
+    !a.scriptTree &&
+    !(a.witness && a.witness.length > 1)
+  )
+    throw new TypeError('Not enough data');
+
+  opts = Object.assign({ validate: true }, opts || {});
+
+  v.parse(
+    v.partial(
+      v.object({
+        address: v.string(),
+        input: NBufferSchemaFactory(0),
+        network: v.object({}),
+        output: NBufferSchemaFactory(34),
+        hash: NBufferSchemaFactory(32),
+        witness: v.array(BufferSchema),
+        scriptTree: v.custom(isTaptree, 'Taptree is not of type isTaptree'),
+        leafIndex: v.number(),
+        redeem: v.partial(
+          v.object({
+            output: BufferSchema,
+            redeemVersion: v.number(),
+            witness: v.array(BufferSchema),
+          }),
+        ),
+        redeemVersion: v.number(),
+      }),
+    ),
+    a,
+  );
+
+  if (a.scriptTree && isTapleaf(a.scriptTree)) console.warn(DEPTH_ZERO_WARNING);
+
+  const _address = lazy.value(() => {
+    return fromBech32(a.address!);
+  });
+
+  const _witness = lazy.value(() => {
+    if (!a.witness || !a.witness.length) return;
+    const last = a.witness[a.witness.length - 1];
+    if (a.witness.length === 2 && last.length > 0 && last[0] === ANNEX_PREFIX) {
+      throw new TypeError(
+        'Invalid P2MR witness: a two-element witness whose last element starts with 0x50',
+      );
+    }
+    if (a.witness.length >= 3 && last.length > 0 && last[0] === ANNEX_PREFIX)
+      return a.witness.slice(0, -1);
+    return a.witness.slice();
+  });
+
+  const _hashTree = lazy.value(() => {
+    if (a.scriptTree) return toHashTree(a.scriptTree);
+    if (a.hash) return { hash: a.hash };
+    return;
+  });
+
+  const network = a.network || BITCOIN_NETWORK;
+  const o: Payment = { name: 'p2mr', network };
+
+  lazy.prop(o, 'address', () => {
+    if (!o.hash) return;
+
+    const words = bech32m.toWords(o.hash);
+    words.unshift(P2MR_WITNESS_VERSION);
+    return bech32m.encode(network.bech32, words);
+  });
+
+  lazy.prop(o, 'hash', () => {
+    const hashTree = _hashTree();
+    if (hashTree) return hashTree.hash;
+    if (a.output) return a.output.slice(2);
+    if (a.address) return _address().data;
+    const w = _witness();
+    if (w && w.length > 1) {
+      const controlBlock = w[w.length - 1];
+      const leafVersion = controlBlock[0] & TAPLEAF_VERSION_MASK;
+      const script = w[w.length - 2];
+      const leafHash = tapleafHash({ output: script, version: leafVersion });
+      return rootHashFromP2MRPath(controlBlock, leafHash);
+    }
+    return null;
+  });
+
+  lazy.prop(o, 'output', () => {
+    if (!o.hash) return;
+    return bscript.compile([OPS.OP_2, o.hash]);
+  });
+
+  lazy.prop(o, 'redeemVersion', () => {
+    if (a.redeemVersion !== undefined && a.redeemVersion !== null)
+      return a.redeemVersion;
+    if (
+      a.redeem &&
+      a.redeem.redeemVersion !== undefined &&
+      a.redeem.redeemVersion !== null
+    )
+      return a.redeem.redeemVersion;
+    return LEAF_VERSION_TAPSCRIPT;
+  });
+
+  lazy.prop(o, 'redeem', () => {
+    const witness = _witness();
+    if (!witness || witness.length < 2) return;
+
+    return {
+      output: witness[witness.length - 2],
+      witness: witness.slice(0, -2),
+      redeemVersion: witness[witness.length - 1][0] & TAPLEAF_VERSION_MASK,
+    };
+  });
+
+  lazy.prop(o, 'witness', () => {
+    if (a.witness) return a.witness;
+    if (!(a.scriptTree && a.redeem && a.redeem.output)) return;
+    const version = assertLeafVersion(o.redeemVersion!);
+    const path = leafPath(a.scriptTree, a.redeem.output, version, a.leafIndex);
+    if (!path) return;
+    const controlBlock = tools.concat(
+      [Uint8Array.from([version | 1])].concat(path),
+    );
+    return [a.redeem.output, controlBlock];
+  });
+
+  if (opts.validate) {
+    const roots: Uint8Array[] = [];
+
+    if (a.address) {
+      if (network && network.bech32 !== _address().prefix)
+        throw new TypeError('Invalid prefix or Network mismatch');
+      if (_address().version !== P2MR_WITNESS_VERSION)
+        throw new TypeError('Invalid address version');
+      if (_address().data.length !== 32)
+        throw new TypeError('Invalid address data');
+      roots.push(_address().data);
+    }
+
+    if (a.hash) roots.push(a.hash);
+
+    if (a.output) {
+      if (
+        a.output.length !== 34 ||
+        a.output[0] !== OPS.OP_2 ||
+        a.output[1] !== 0x20
+      )
+        throw new TypeError('Output is invalid');
+      roots.push(a.output.slice(2));
+    }
+
+    if (a.scriptTree) roots.push(toHashTree(a.scriptTree).hash);
+
+    if (
+      a.redeemVersion !== undefined ||
+      (a.redeem && a.redeem.redeemVersion !== undefined)
+    )
+      assertLeafVersion(o.redeemVersion!);
+
+    if (a.leafIndex !== undefined) {
+      if (!Number.isInteger(a.leafIndex) || a.leafIndex < 0)
+        throw new TypeError('Invalid leafIndex');
+    }
+
+    if (a.redeem && a.redeem.output && a.scriptTree) {
+      const version = assertLeafVersion(o.redeemVersion!);
+      if (!leafPath(a.scriptTree, a.redeem.output, version, a.leafIndex))
+        throw new TypeError(
+          a.leafIndex !== undefined && a.leafIndex > 0
+            ? 'leafIndex out of range'
+            : 'Redeem script not in tree',
+        );
+    }
+
+    const witness = _witness();
+
+    if (a.redeem && o.redeem) {
+      if (
+        a.redeem.redeemVersion !== undefined &&
+        a.redeem.redeemVersion !== null
+      ) {
+        if (a.redeem.redeemVersion !== o.redeem.redeemVersion)
+          throw new TypeError('Redeem.redeemVersion and witness mismatch');
+      }
+
+      if (a.redeem.output) {
+        if (bscript.decompile(a.redeem.output)!.length === 0)
+          throw new TypeError('Redeem.output is invalid');
+
+        if (
+          o.redeem.output &&
+          tools.compare(a.redeem.output, o.redeem.output) !== 0
+        )
+          throw new TypeError('Redeem.output and witness mismatch');
+      }
+      if (a.redeem.witness) {
+        if (
+          o.redeem.witness &&
+          !stacksEqual(a.redeem.witness, o.redeem.witness)
+        )
+          throw new TypeError('Redeem.witness and witness mismatch');
+      }
+    }
+
+    if (witness && witness.length) {
+      if (witness.length < 2)
+        throw new TypeError(
+          'P2MR does not support key-path spending. Witness must have at least 2 elements.',
+        );
+
+      const controlBlock = witness[witness.length - 1];
+      if (controlBlock.length < 1)
+        throw new TypeError(
+          `The control-block length is too small. Got ${controlBlock.length}, expected min 1.`,
+        );
+
+      if ((controlBlock.length - 1) % 32 !== 0)
+        throw new TypeError(
+          `The control-block length of ${controlBlock.length} is incorrect!`,
+        );
+
+      const m = (controlBlock.length - 1) / 32;
+      if (m > 128)
+        throw new TypeError(
+          `The script path is too long. Got ${m}, expected max 128.`,
+        );
+
+      if ((controlBlock[0] & 1) !== 1)
+        throw new TypeError('P2MR control block parity bit must be 1');
+
+      const leafVersion = controlBlock[0] & TAPLEAF_VERSION_MASK;
+      const script = witness[witness.length - 2];
+      const leafHash = tapleafHash({ output: script, version: leafVersion });
+      roots.push(rootHashFromP2MRPath(controlBlock, leafHash));
+    }
+
+    for (let i = 1; i < roots.length; i++) {
+      if (tools.compare(roots[0], roots[i]) !== 0)
+        throw new TypeError('Hash mismatch');
+    }
+  }
+
+  return Object.assign(o, a);
+}
+
+function assertLeafVersion(version: number): number {
+  if (!Number.isInteger(version) || version < 0 || version > 0xff)
+    throw new TypeError('Invalid redeemVersion');
+  if ((version & 1) !== 0) throw new TypeError('redeemVersion must be even');
+  return version;
+}
+
+function leafPath(
+  scriptTree: Payment['scriptTree'],
+  output: Uint8Array,
+  version: number,
+  leafIndex?: number,
+): Uint8Array[] | undefined {
+  if (!scriptTree) return;
+  const index = leafIndex ?? 0;
+  let seen = 0;
+  for (const entry of tapleafPaths(scriptTree)) {
+    const leafVersion = entry.leaf.version ?? LEAF_VERSION_TAPSCRIPT;
+    if (leafVersion !== version) continue;
+    if (tools.compare(entry.leaf.output, output) !== 0) continue;
+    if (seen === index) return entry.path;
+    seen++;
+  }
+  return;
+}
