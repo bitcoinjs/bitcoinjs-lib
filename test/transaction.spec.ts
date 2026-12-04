@@ -358,6 +358,40 @@ describe('Transaction', () => {
   });
 
   describe('taprootSigning', () => {
+    it('rejects SIGHASH_SINGLE when that input has no corresponding output', () => {
+      const tx = new Transaction();
+      tx.version = 2;
+      const prev = Buffer.alloc(34, 0x51);
+      tx.addInput(Buffer.alloc(32, 1), 0);
+      tx.addInput(Buffer.alloc(32, 2), 1);
+      tx.addOutput(Buffer.alloc(34, 0x51), 1000n);
+
+      tx.hashForWitnessV1(
+        0,
+        [prev, prev],
+        [1000n, 1000n],
+        Transaction.SIGHASH_SINGLE,
+      );
+
+      assert.throws(() => {
+        tx.hashForWitnessV1(
+          1,
+          [prev, prev],
+          [1000n, 1000n],
+          Transaction.SIGHASH_SINGLE,
+        );
+      }, /corresponding output/);
+
+      assert.throws(() => {
+        tx.hashForWitnessV1(
+          1,
+          [prev, prev],
+          [1000n, 1000n],
+          Transaction.SIGHASH_SINGLE | Transaction.SIGHASH_ANYONECANPAY,
+        );
+      }, /corresponding output/);
+    });
+
     fixtures.taprootSigning.forEach(f => {
       const tx = Transaction.fromHex(f.txHex);
       const prevOutScripts = f.utxos.map(({ scriptHex }) =>

@@ -304,6 +304,13 @@ export class Transaction {
     const isAnyoneCanPay = inputType === Transaction.SIGHASH_ANYONECANPAY;
     const isNone = outputType === Transaction.SIGHASH_NONE;
     const isSingle = outputType === Transaction.SIGHASH_SINGLE;
+    // BIP 341: SIGHASH_SINGLE with no output at this input index is invalid.
+    // Leaving hashOutputs empty makes the fixed-size message 32 bytes short.
+    if (isSingle && inIndex >= this.outs.length) {
+      throw new Error(
+        'Invalid sighash type: SIGHASH_SINGLE without a corresponding output',
+      );
+    }
     let hashPrevouts = EMPTY_BUFFER;
     let hashAmounts = EMPTY_BUFFER;
     let hashScriptPubKeys = EMPTY_BUFFER;
