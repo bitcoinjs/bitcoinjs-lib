@@ -263,7 +263,12 @@ class Psbt {
           `Requires single object with at least [hash] and [index]`,
       );
     }
-    (0, bip371_js_1.checkTaprootInputFields)(inputData, inputData, 'addInput');
+    (0, bip371_js_1.checkTaprootInputFields)(
+      inputData,
+      inputData,
+      'addInput',
+      inputData.index,
+    );
     checkInputsForPartialSig(this.data.inputs, 'addInput');
     if (inputData.witnessScript) checkInvalidP2WSH(inputData.witnessScript);
     const c = this.__CACHE;
@@ -900,6 +905,14 @@ class Psbt {
     tapLeafHashToSign,
     allowedSighashTypes,
   ) {
+    // Imported PSBTs do not pass through addInput/updateInput validation.
+    // Check the proof against the available UTXO before invoking a signer.
+    (0, bip371_js_1.checkTaprootInputFields)(
+      input,
+      input,
+      'signInput',
+      this.__CACHE.__TX.ins[inputIndex]?.index,
+    );
     if (typeof keyPair.signSchnorr !== 'function')
       throw new Error(
         `Need Schnorr Signer to sign taproot input #${inputIndex}.`,
@@ -941,6 +954,7 @@ class Psbt {
       this.data.inputs[inputIndex],
       updateData,
       'updateInput',
+      this.__CACHE.__TX.ins[inputIndex]?.index,
     );
     this.data.updateInput(inputIndex, updateData);
     if (updateData.nonWitnessUtxo) {

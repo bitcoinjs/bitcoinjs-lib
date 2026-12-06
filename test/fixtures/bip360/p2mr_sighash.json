@@ -1,0 +1,56 @@
+{
+  "reference": "BIP341/BIP342; BIP360 0.12.1 at bitcoin/bips@8a959f1c18583398b56f5e727c26ce2d2619020e",
+  "unsignedTx": "020000000211111111111111111111111111111111111111111111111111111111111111110100000000fdffffff22222222222222222222222222222222222222222222222222222222222222220200000000fcffffff0228230000000000001600143333333333333333333333333333333333333333384a000000000000225220f1289b9c75fa091611e01a905f7a1e87caf7a65a9c9189a2b297bb63450058f1f4010000",
+  "prevouts": [
+    {
+      "value": "10000",
+      "script": "5220f1289b9c75fa091611e01a905f7a1e87caf7a65a9c9189a2b297bb63450058f1"
+    },
+    {
+      "value": "20000",
+      "script": "5220f1289b9c75fa091611e01a905f7a1e87caf7a65a9c9189a2b297bb63450058f1"
+    }
+  ],
+  "publicKey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  "leafScript": "2079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798ac",
+  "leafHash": "763e9da064b9dc0471fb0f3c8fa2c84b4b84d2ca992497c12d2274386795aa8e",
+  "merkleRoot": "f1289b9c75fa091611e01a905f7a1e87caf7a65a9c9189a2b297bb63450058f1",
+  "controlBlock": "c1a85b2107f791b26a84e7586c28cec7cb61202ed3d01944d832500f363782d675",
+  "vectors": [
+    {
+      "name": "DEFAULT",
+      "inputIndex": 0,
+      "hashType": 0,
+      "annex": "",
+      "digest": "48d7dc86367eecb2f374cde1b34407b8d36f16332b2e4a5f9f6431871df45d36"
+    },
+    {
+      "name": "ALL",
+      "inputIndex": 1,
+      "hashType": 1,
+      "annex": "",
+      "digest": "cacb5109c42bffa3c74377aa720ef831be18056c11328cb08cc25a9fb87df6ff"
+    },
+    {
+      "name": "NONE",
+      "inputIndex": 0,
+      "hashType": 2,
+      "annex": "",
+      "digest": "12b5644f1532eb7a4bcd3ff5faa5cf5409e4876405750774781b0f7235b49a3b"
+    },
+    {
+      "name": "SINGLE",
+      "inputIndex": 1,
+      "hashType": 3,
+      "annex": "",
+      "digest": "35a43116c837a1f5eac83df3792c6581d5252707759ca7168af83359f88531af"
+    },
+    {
+      "name": "ALL_ANYONECANPAY_ANNEX",
+      "inputIndex": 1,
+      "hashType": 129,
+      "annex": "50010203",
+      "digest": "239604c89b991b0095d2eff922080d15a95307989565c331f5ab8c15f04524e1"
+    }
+  ]
+}

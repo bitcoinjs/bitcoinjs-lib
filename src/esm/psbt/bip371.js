@@ -4,11 +4,13 @@ import {
   witnessStackToScriptWitness,
   pubkeyPositionInScript,
   isP2TR,
+  isP2MR,
 } from './psbtutils.js';
 import {
   tweakKey,
   tapleafHash,
   rootHashFromPath,
+  rootHashFromP2MRPath,
   LEAF_VERSION_TAPSCRIPT,
   MAX_TAPTREE_DEPTH,
 } from '../payments/bip341.js';
@@ -58,9 +60,11 @@ export function serializeTaprootSignature(sig, sighashType) {
   return tools.concat([sig, sighashTypeByte]);
 }
 /**
- * Checks if a PSBT input is a taproot input.
+ * Checks if a PSBT input is a taproot or P2MR input.
+ * P2MR inputs use the same PSBT fields as taproot (tapLeafScript, tapScriptSig, etc.)
+ * but without tapInternalKey (no key-path spend).
  * @param input The PSBT input to check.
- * @returns True if the input is a taproot input, false otherwise.
+ * @returns True if the input is a taproot or P2MR input, false otherwise.
  */
 export function isTaprootInput(input) {
   return (
@@ -70,15 +74,16 @@ export function isTaprootInput(input) {
       input.tapMerkleRoot ||
       (input.tapLeafScript && input.tapLeafScript.length) ||
       (input.tapBip32Derivation && input.tapBip32Derivation.length) ||
-      (input.witnessUtxo && isP2TR(input.witnessUtxo.script))
+      (input.witnessUtxo &&
+        (isP2TR(input.witnessUtxo.script) || isP2MR(input.witnessUtxo.script)))
     )
   );
 }
 /**
- * Checks if a PSBT output is a taproot output.
+ * Checks if a PSBT output is a taproot or P2MR output.
  * @param output The PSBT output to check.
  * @param script The script to check. Optional.
- * @returns True if the output is a taproot output, false otherwise.
+ * @returns True if the output is a taproot or P2MR output, false otherwise.
  */
 export function isTaprootOutput(output, script) {
   return (
@@ -87,7 +92,7 @@ export function isTaprootOutput(output, script) {
       output.tapInternalKey ||
       output.tapTree ||
       (output.tapBip32Derivation && output.tapBip32Derivation.length) ||
-      (script && isP2TR(script))
+      (script && (isP2TR(script) || isP2MR(script)))
     )
   );
 }
@@ -96,11 +101,17 @@ export function isTaprootOutput(output, script) {
  * @param inputData The original input data.
  * @param newInputData The new input data.
  * @param action The action being performed.
+ * @param prevoutIndex The output index spent by this input, for nonWitnessUtxo.
  * @throws Throws an error if the input fields are inconsistent.
  */
-export function checkTaprootInputFields(inputData, newInputData, action) {
+export function checkTaprootInputFields(
+  inputData,
+  newInputData,
+  action,
+  prevoutIndex,
+) {
   checkMixedTaprootAndNonTaprootInputFields(inputData, newInputData, action);
-  checkIfTapLeafInTree(inputData, newInputData, action);
+  checkIfTapLeafInTree(inputData, newInputData, action, prevoutIndex);
 }
 /**
  * Checks the taproot output fields for consistency.
@@ -255,7 +266,7 @@ function _tapTreeToList(tree, leaves = [], depth = 0) {
   if (isTapleaf(tree)) {
     leaves.push({
       depth,
-      leafVersion: tree.version || LEAF_VERSION_TAPSCRIPT,
+      leafVersion: tree.version ?? LEAF_VERSION_TAPSCRIPT,
       script: tree.output,
     });
     return leaves;
@@ -361,40 +372,71 @@ function checkMixedTaprootAndNonTaprootOutputFields(
  * @param action - The action being performed.
  * @throws {Error} - If the tap leaf is not part of the tap tree.
  */
-function checkIfTapLeafInTree(inputData, newInputData, action) {
-  if (newInputData.tapMerkleRoot) {
-    const newLeafsInTree = (newInputData.tapLeafScript || []).every(l =>
-      isTapLeafInTree(l, newInputData.tapMerkleRoot),
-    );
-    const oldLeafsInTree = (inputData.tapLeafScript || []).every(l =>
-      isTapLeafInTree(l, newInputData.tapMerkleRoot),
-    );
-    if (!newLeafsInTree || !oldLeafsInTree)
-      throw new Error(
-        `Invalid arguments for Psbt.${action}. Tapleaf not part of taptree.`,
-      );
-  } else if (inputData.tapMerkleRoot) {
-    const newLeafsInTree = (newInputData.tapLeafScript || []).every(l =>
-      isTapLeafInTree(l, inputData.tapMerkleRoot),
-    );
-    if (!newLeafsInTree)
-      throw new Error(
-        `Invalid arguments for Psbt.${action}. Tapleaf not part of taptree.`,
-      );
+function checkIfTapLeafInTree(inputData, newInputData, action, prevoutIndex) {
+  const merkleRoot = newInputData.tapMerkleRoot ?? inputData.tapMerkleRoot;
+  const leaves =
+    inputData === newInputData
+      ? inputData.tapLeafScript || []
+      : [
+          ...(inputData.tapLeafScript || []),
+          ...(newInputData.tapLeafScript || []),
+        ];
+  if (!merkleRoot && leaves.length === 0) return;
+  const witnessUtxo = newInputData.witnessUtxo ?? inputData.witnessUtxo;
+  const nonWitnessUtxo =
+    newInputData.nonWitnessUtxo ?? inputData.nonWitnessUtxo;
+  let spentScript = witnessUtxo?.script;
+  if (nonWitnessUtxo && prevoutIndex !== undefined) {
+    const prevout = Transaction.fromBuffer(nonWitnessUtxo).outs[prevoutIndex];
+    if (!prevout)
+      throw new Error(`Non-witness UTXO has no output #${prevoutIndex}`);
+    if (
+      witnessUtxo &&
+      (witnessUtxo.value !== prevout.value ||
+        tools.compare(witnessUtxo.script, prevout.script) !== 0)
+    )
+      throw new Error('Witness UTXO does not match non-witness UTXO');
+    spentScript = prevout.script;
   }
+  const outputRoot =
+    spentScript && isP2MR(spentScript) ? spentScript.slice(2) : undefined;
+  const root = outputRoot ?? merkleRoot;
+  if (!root) return;
+  // Recheck existing leaves as well: a later UTXO update can change the
+  // interpretation of a 33-byte control block from P2TR to P2MR.
+  if (
+    (outputRoot && merkleRoot && tools.compare(outputRoot, merkleRoot) !== 0) ||
+    !leaves.every(leaf => isTapLeafInTree(leaf, root, spentScript))
+  )
+    throw new Error(
+      `Invalid arguments for Psbt.${action}. Tapleaf not part of taptree.`,
+    );
 }
 /**
  * Checks if a TapLeafScript is present in a Merkle tree.
+ * Supports both P2TR control blocks (with internal pubkey) and
+ * P2MR control blocks (without internal pubkey).
  * @param tapLeaf The TapLeafScript to check.
  * @param merkleRoot The Merkle root of the tree. If not provided, the function assumes the TapLeafScript is present.
  * @returns A boolean indicating whether the TapLeafScript is present in the tree.
  */
-function isTapLeafInTree(tapLeaf, merkleRoot) {
+function isTapLeafInTree(tapLeaf, merkleRoot, spentScript) {
   if (!merkleRoot) return true;
   const leafHash = tapleafHash({
     output: tapLeaf.script,
     version: tapLeaf.leafVersion,
   });
+  // A 33-byte block is a P2TR key-path-length control block and a P2MR path of
+  // one sibling. Use the spent output. Until that script is present, keep the
+  // P2TR check this function had before P2MR.
+  if (spentScript && isP2MR(spentScript)) {
+    try {
+      const rootHash = rootHashFromP2MRPath(tapLeaf.controlBlock, leafHash);
+      return tools.compare(rootHash, merkleRoot) === 0;
+    } catch {
+      return false;
+    }
+  }
   const rootHash = rootHashFromPath(tapLeaf.controlBlock, leafHash);
   return tools.compare(rootHash, merkleRoot) === 0;
 }

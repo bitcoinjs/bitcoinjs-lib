@@ -120,6 +120,30 @@ For advantages and detailed comparison of these libraries, visit: [tiny-secp256k
 ### Typescript or VSCode users
 Type declarations for Typescript are included in this library. Normal installation should include all the needed type information.
 
+## Experimental P2MR (BIP 360)
+
+P2MR support follows BIP 360 **0.12.1, Draft**, pinned to
+[`bitcoin/bips@8a959f1`](https://github.com/bitcoin/bips/tree/8a959f1c18583398b56f5e727c26ce2d2619020e/bip-0360).
+This is experimental construction and offline signing support; the proposal is
+not activated on Bitcoin mainnet. Use script trees with at least two leaves:
+under this draft, a depth-zero tree is anyone-can-spend. The payment constructor
+warns when such a tree is supplied.
+Address-to-output conversion retains the existing future-SegWit warning while
+this output type remains experimental.
+
+P2MR has no key path: `pubkey` and `internalPubkey` are rejected. For duplicate
+leaves, `leafIndex` selects the occurrence among matching script/version leaves
+in script-tree order, starting at zero.
+
+PSBT proof validation uses the spent output from either `witnessUtxo` or the
+indexed output in `nonWitnessUtxo`, and rechecks existing proofs when UTXO data
+is added. Without a UTXO, membership checks retain the P2TR interpretation;
+provide UTXO data before supplying a P2MR `tapMerkleRoot`, or supply them together.
+
+See the [offline PSBT examples](test/integration/p2mr.spec.ts),
+[regression tests](test/p2mr.spec.ts), and
+[independent signature-digest fixture generator](test/fixtures/bip360/generate-sighash.py).
+
 ## Examples
 The below examples are implemented as integration tests, they should be very easy to understand.
 Otherwise, pull requests are appreciated.
@@ -130,6 +154,8 @@ Some examples interact (via HTTPS) with a 3rd Party Blockchain Provider (3PBP).
 - [Create (and broadcast via 3PBP) a taproot script-path spend Transaction - OP_CHECKSIG](https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/test/integration/taproot.spec.ts)
 - [Create (and broadcast via 3PBP) a taproot script-path spend Transaction - OP_CHECKSEQUENCEVERIFY](https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/test/integration/taproot.spec.ts)
 - [Create (and broadcast via 3PBP) a taproot script-path spend Transaction - OP_CHECKSIGADD (3-of-3)](https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/test/integration/taproot.spec.ts)
+- [P2MR (BIP360) address generation and script-path spend](https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/test/integration/p2mr.spec.ts)
+- [P2MR multi-leaf script tree with PSBT signing](https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/test/integration/p2mr.spec.ts)
 - [Generate a random address](https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/test/integration/addresses.spec.ts)
 - [Import an address via WIF](https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/test/integration/addresses.spec.ts)
 - [Generate a 2-of-3 P2SH multisig address](https://github.com/bitcoinjs/bitcoinjs-lib/blob/master/test/integration/addresses.spec.ts)
