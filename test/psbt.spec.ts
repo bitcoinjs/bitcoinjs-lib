@@ -1071,6 +1071,21 @@ describe(`Psbt`, () => {
 
   describe('validateSignaturesOfTapKeyInput', () => {
     const f = fixtures.validateSignaturesOfTapKeyInput;
+
+    it('Rejects a 65 byte signature that ends in SIGHASH_DEFAULT', () => {
+      initEccLib(ecc);
+      const psbt = Psbt.fromBase64(f.psbt);
+      const input = psbt.data.inputs[f.index];
+      const sig = input.tapKeySig!;
+      input.tapKeySig = Buffer.concat([sig.subarray(0, 64), Buffer.from([0])]);
+      assert.strictEqual(
+        psbt.validateSignaturesOfInput(f.index, schnorrValidator),
+        false,
+      );
+      assert.throws(() => {
+        psbt.finalizeTaprootInput(f.index);
+      }, /cannot end in SIGHASH_DEFAULT/);
+    });
     it('Correctly validates all signatures', () => {
       initEccLib(ecc);
       const psbt = Psbt.fromBase64(f.psbt);

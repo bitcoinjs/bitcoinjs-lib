@@ -364,6 +364,10 @@ export class Psbt {
       );
     // Check key spend first. Increased privacy and reduced block space.
     if (input.tapKeySig) {
+      if (!isValidTaprootSigEncoding(input.tapKeySig))
+        throw new Error(
+          `Cannot finalize input #${inputIndex}. A 65 byte Taproot signature cannot end in SIGHASH_DEFAULT (0x00).`,
+        );
       const payment = payments.p2tr({
         output: input.witnessUtxo.script,
         signature: input.tapKeySig,
@@ -496,6 +500,7 @@ export class Psbt {
     const tapKeyHash = allHashses.find(h => !h.leafHash);
     let validationResultCount = 0;
     if (tapKeySig && tapKeyHash) {
+      if (!isValidTaprootSigEncoding(tapKeySig)) return false;
       const isValidTapkeySig = validator(
         tapKeyHash.pubkey,
         tapKeyHash.hash,
@@ -510,6 +515,7 @@ export class Psbt {
           h => tools.compare(h.pubkey, tapSig.pubkey) === 0,
         );
         if (tapSigHash) {
+          if (!isValidTaprootSigEncoding(tapSig.signature)) return false;
           const isValidTapScriptSig = validator(
             tapSig.pubkey,
             tapSigHash.hash,
@@ -1293,6 +1299,15 @@ function getPrevoutTaprootKey(inputIndex, input, cache) {
 }
 function trimTaprootSig(signature) {
   return signature.length === 64 ? signature : signature.subarray(0, 64);
+}
+/**
+ * BIP 341: a 65 byte signature must not end in 0x00, because SIGHASH_DEFAULT
+ * is only allowed implicitly, as a 64 byte signature.
+ */
+function isValidTaprootSigEncoding(signature) {
+  return (
+    signature.length === 64 || (signature.length === 65 && signature[64] !== 0)
+  );
 }
 function getTaprootHashesForSigning(
   inputIndex,
